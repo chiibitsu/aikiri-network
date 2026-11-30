@@ -1,8 +1,10 @@
 name: tests
 # Linux runs the whole suite on every supported Python. macOS bills ten times
 # Linux per minute, so it runs only what needs a Mac: the canonical bytes on a
-# second platform, and the Secure Enclave signer compiling. It runs on every push
-# to main, and on a pull request only when a file those two checks read changes.
+# second platform, and the Secure Enclave signer compiling. It runs once a week
+# (and on demand from the Actions tab), and on a pull request only when a file those
+# two checks read changes. It no longer runs on every push to main: a change to the
+# golden tests that a pull request did not trigger it for waits for the weekly run.
 #
 # A pull request is tested by its pull_request run; a branch push is not tested
 # twice. Drafts are skipped: a pull request is tested when it opens ready, on each
@@ -12,6 +14,9 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer commit on the same pull request cancels the run it replaces. On main
@@ -21,11 +26,14 @@ permissions:
 # cancels it even with cancel-in-progress off, so a branch-wide group on main
 # would still cancel when three merges land within one run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+# The event name keeps a scheduled or manual run out of a push run's group, so neither cancels the other (Codex, PR #27).
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 jobs:
   test:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # Linux runs on every push to main and every ready pull request, and by hand; the
+    # weekly schedule exists for macOS, so it skips Linux.
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     strategy:
       fail-fast: false
       matrix:
@@ -70,21 +78,26 @@ jobs:
         id: paths
         # The files: the canonical encoder and the approval message (canonical.py,
         # approval.py, and errors.py, which both raise), the certificate tree and
-        # record encoding (cohort.py, golden in tests/test_cohort.py), the golden vectors, the
+        # record encoding (cohort.py, and its golden tests in tests/test_cohort.py), the golden vectors, the
         # signer and its build, the lock and package metadata (what gets installed),
         # and this workflow. tests/test_v2.py is left out: it changes in most pull
         # requests and holds hundreds of tests besides the three golden ones; a change
-        # to those still runs on macOS at the push to main.
+        # to those still runs on macOS at the weekly run.
         run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "a push to main; macOS runs weekly and on pull requests that touch what it reads"
+            exit 0
+          fi
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "run=true" >> "$GITHUB_OUTPUT"  # the weekly schedule and a manual run
             exit 0
           fi
           changed=$(git diff --name-only HEAD^1 HEAD)
           # Indented, so no file name can start a line the runner reads as a command.
           echo "changed:"
           sed 's/^/  /' <<< "$changed"
-          if grep -qE '^(aikiri_ledger/(canonical|approval|errors|cohort)\.py|tests/vectors/.+|tools/approve/.+|requirements\.lock|pyproject\.toml|\.github/workflows/ci\.yml)$' <<< "$changed"; then
+          if grep -qE '^(aikiri_ledger/(canonical|approval|errors|cohort)\.py|tests/test_cohort\.py|tests/vectors/.+|tools/approve/.+|requirements\.lock|pyproject\.toml|\.github/workflows/ci\.yml)$' <<< "$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
