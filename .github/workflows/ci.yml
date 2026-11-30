@@ -26,7 +26,8 @@ permissions:
 # cancels it even with cancel-in-progress off, so a branch-wide group on main
 # would still cancel when three merges land within one run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+# The event name keeps a scheduled or manual run out of a push run's group, so neither cancels the other (Codex, PR #27).
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 jobs:
   test:
